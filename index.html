@@ -13,6 +13,15 @@ h1{font-size:19px;display:inline-block}
 #refreshBtn{float:right;background:var(--accent);color:#fff;border:0;border-radius:8px;padding:7px 14px;font-size:14px;cursor:pointer}
 #refreshBtn:disabled{opacity:.5}
 .meta{color:var(--muted);font-size:12px;margin-top:4px;line-height:1.5}
+.clockbar{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.clock{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 10px;min-width:0}
+.clock .cl{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:6px;align-items:center}
+.clock .ct{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.5px;line-height:1.25}
+.clock .cd{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mkt{font-size:11px;border-radius:4px;padding:1px 6px;flex:0 0 auto}
+.mkt.open{background:rgba(48,164,108,.18);color:#4cc38a}
+.mkt.pre{background:rgba(76,141,255,.18);color:#8ab4ff}
+.mkt.closed{background:var(--card2);color:var(--muted)}
 .indices{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 14px 2px}
 .idx{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:9px 10px;cursor:pointer}
 .idx .n{font-size:13px;color:var(--muted)}
@@ -62,6 +71,18 @@ footer{color:var(--muted);font-size:12px;line-height:1.7;padding:0 14px 26px}
 </head>
 <body>
 <header>
+  <div class="clockbar">
+    <div class="clock">
+      <div class="cl"><span>北京时间</span><span class="mkt closed" id="mktCN">A股休市</span></div>
+      <div class="ct" id="clockCN">--:--:--</div>
+      <div class="cd" id="dateCN">--</div>
+    </div>
+    <div class="clock">
+      <div class="cl"><span>美国时间（美东）</span><span class="mkt closed" id="mktUS">美股休市</span></div>
+      <div class="ct" id="clockUS">--:--:--</div>
+      <div class="cd" id="dateUS">--</div>
+    </div>
+  </div>
   <h1>ETF股票看盘</h1>
   <button id="refreshBtn">刷新</button>
   <div class="meta" id="meta">数据来源：腾讯公开行情接口（qt.gtimg.cn / web.ifzq.gtimg.cn）<br>加载中…</div>
@@ -529,6 +550,44 @@ async function refresh(){
   btn.disabled=false;btn.textContent="刷新";
 }
 $("refreshBtn").onclick=refresh;
+
+/* ---------- 置顶时钟：北京时间 / 美国时间（美东） ---------- */
+function tzParts(tz,now){
+  const p={};
+  new Intl.DateTimeFormat("zh-CN",{timeZone:tz,year:"numeric",month:"2-digit",day:"2-digit",
+    weekday:"short",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"})
+    .formatToParts(now).forEach(x=>p[x.type]=x.value);
+  return p;
+}
+function tickClock(){
+  const now=new Date();
+  // 北京时间 + A股状态（工作日 09:30–11:30、13:00–15:00 交易中；节假日不判断）
+  const cn=tzParts("Asia/Shanghai",now);
+  $("clockCN").textContent=cn.hour+":"+cn.minute+":"+cn.second;
+  $("dateCN").textContent=cn.year+"-"+cn.month+"-"+cn.day+" "+cn.weekday;
+  const cnMin=(+cn.hour)*60+(+cn.minute);
+  const cnWeekday=["周一","周二","周三","周四","周五"].includes(cn.weekday);
+  const cnOpen=cnWeekday&&((cnMin>=570&&cnMin<690)||(cnMin>=780&&cnMin<900));
+  const mCN=$("mktCN");
+  mCN.textContent=cnOpen?"A股交易中":"A股休市";
+  mCN.className="mkt "+(cnOpen?"open":"closed");
+  // 美国时间（美东，夏令时自动）+ 美股状态（09:30–16:00 交易中，04:00–09:30 盘前，16:00–20:00 盘后；节假日不判断）
+  const us=tzParts("America/New_York",now);
+  $("clockUS").textContent=us.hour+":"+us.minute+":"+us.second;
+  $("dateUS").textContent=us.year+"-"+us.month+"-"+us.day+" "+us.weekday;
+  const usMin=(+us.hour)*60+(+us.minute);
+  const usWeekday=["周一","周二","周三","周四","周五"].includes(us.weekday);
+  let usTxt="美股休市",usCls="closed";
+  if(usWeekday&&usMin>=570&&usMin<960){usTxt="美股交易中";usCls="open";}
+  else if(usWeekday&&usMin>=240&&usMin<570){usTxt="美股盘前";usCls="pre";}
+  else if(usWeekday&&usMin>=960&&usMin<1200){usTxt="美股盘后";usCls="pre";}
+  const mUS=$("mktUS");
+  mUS.textContent=usTxt;
+  mUS.className="mkt "+usCls;
+}
+tickClock();
+setInterval(tickClock,1000);
+
 refresh();
 </script>
 </body>
