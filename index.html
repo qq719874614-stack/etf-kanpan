@@ -103,11 +103,21 @@ footer{color:var(--muted);font-size:12px;line-height:1.7;padding:0 14px 26px}
 <script>
 "use strict";
 /* ---------- 标的定义（前缀已逐只核对：5/6/688 开头 sh，1 开头 sz） ---------- */
+/* 指数顺序：A股/北交所/科创 → 港股 → 美股（最后）。实测 2026-12-14：
+   科创50/恒生 分时+日K+周K 全通；美股 日K/周K 走 kline 接口、分时无数据；
+   北证50 行情+分时通，日K历史腾讯仅返回当日一根（新浪有历史但无 CORS，浏览器不可用） */
 const INDICES=[
   {code:"sh000001",name:"上证指数"},
   {code:"sz399001",name:"深证成指"},
-  {code:"sz399006",name:"创业板指"}
+  {code:"sz399006",name:"创业板指"},
+  {code:"bj899050",name:"北证50",noHistory:true},
+  {code:"sh000688",name:"科创50"},
+  {code:"hkHSI",name:"恒生指数",tz:"香港时间"},
+  {code:"usDJI",name:"道琼斯",tz:"美东时间",noMinute:true},
+  {code:"usINX",name:"标普500",tz:"美东时间",noMinute:true},
+  {code:"usIXIC",name:"纳斯达克",tz:"美东时间",noMinute:true}
 ];
+const INDEX_OF={}; INDICES.forEach(i=>INDEX_OF[i.code]=i);
 const GROUPS=[
  {name:"宽基底仓/核心红利",items:[["sh512020","A500ETF鹏华"],["sh510310","沪深300ETF易方达"],["sh518880","黄金ETF华安"],["sz159338","中证A500ETF国泰"],["sh511010","国债ETF国泰"],["sh510300","沪深300ETF华泰柏瑞"],["sh515180","红利ETF易方达"],["sh512890","红利低波ETF华泰柏瑞"]]},
  {name:"科技成长/算力硬件",items:[["sh588750","科创芯片ETF汇添富"],["sh588110","科创成长ETF广发"],["sh688981","中芯国际"],["sh562360","机器人ETF银华"],["sz159516","半导体设备ETF国泰"],["sh588200","科创芯片ETF嘉实"],["sh515880","通信ETF国泰"]]},
@@ -162,15 +172,19 @@ async function loadQuotes(){
       time:f[30],pct:parseFloat(f[32]),high:parseFloat(f[33]),low:parseFloat(f[34]),
       amountWan:parseFloat(f[37])
     });
-    if(f[30]&&f[30].length>=14)quoteTime=f[30];
+    if(f[30]&&/^\d{14}$/.test(f[30]))quoteTime=f[30]; // 仅A股14位时间作页眉行情时间；港/美股时间为带分隔符格式，详情内单独标注
   }
 }
 /* ---------- K线（腾讯 web.ifzq.gtimg.cn，JSON，CORS: *） ---------- */
 async function loadBars(code,period,count){
-  const url="https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param="+code+","+period+",,,"+count+",qfq";
+  // 美股指数 fqkline 仅返回当日一根，改走 kline 接口（返回键为 us.DJI 形式），实测日K/周K均有320根
+  const isUS=code.startsWith("us");
+  const url=isUS
+    ?"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param="+code+","+period+",,,"+count
+    :"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param="+code+","+period+",,,"+count+",qfq";
   const text=await fetchText(url);
   const j=JSON.parse(text);
-  const node=j&&j.data&&j.data[code];
+  const node=j&&j.data&&(j.data[code]||j.data["us."+code.slice(2)]);
   if(!node)throw new Error("no data "+code);
   const arr=node["qfq"+period]||node[period]||[];
   return arr.map(a=>({date:a[0],open:+a[1],close:+a[2],high:+a[3],low:+a[4],vol:+a[5]}))
@@ -324,16 +338,29 @@ async function openDetail(code){
   renderDetailHead();renderStructure();
   await drawChart();
 }
+function quoteTimeText(code,q){
+  if(!q||!q.time)return"";
+  const tz=(INDEX_OF[code]&&INDEX_OF[code].tz)||"北京时间";
+  let t=q.time;
+  if(/^\d{14}$/.test(t))t=t.slice(0,4)+"-"+t.slice(4,6)+"-"+t.slice(6,8)+" "+t.slice(8,10)+":"+t.slice(10,12)+":"+t.slice(12,14);
+  return "行情时间 "+t+"（"+tz+"）";
+}
 function renderDetailHead(){
   const q=quotes.get(curDetail);
+  const isUS=curDetail.startsWith("us"),isHK=curDetail.startsWith("hk");
+  // 成交额字段口径：A股/港股为万元（港股为万港元），美股为美元原值
+  const amt=q?(isUS?(q.amountWan/1e8).toFixed(0)+"亿美元":amountFmt(q.amountWan)+(isHK?"港元":"")):"";
   $("dhead").innerHTML='<div class="name">'+(NAME_OF[curDetail]||curDetail)+
     ' <span style="color:var(--muted);font-size:13px">'+curDetail.slice(2)+'</span></div>'+
     (q?'<span class="price '+cls(q.pct)+'">'+fmt(q.price)+'</span> <span class="'+cls(q.pct)+'">'+pctFmt(q.pct)+'</span>'+
-       '<div class="note">今开 '+fmt(q.open)+' · 最高 '+fmt(q.high)+' · 最低 '+fmt(q.low)+' · 昨收 '+fmt(q.prev)+' · 成交额 '+amountFmt(q.amountWan)+'</div>':"");
+       '<div class="note">今开 '+fmt(q.open)+' · 最高 '+fmt(q.high)+' · 最低 '+fmt(q.low)+' · 昨收 '+fmt(q.prev)+' · 成交额 '+amt+'<br>'+quoteTimeText(curDetail,q)+'</div>':"");
 }
 function renderStructure(){
   const s=structure(curDetail);
-  if(!s){$("structure").innerHTML='<div class="note">日K数据不足，暂无法生成结构参考。</div>';return;}
+  if(!s){$("structure").innerHTML='<div class="note">'+
+    (INDEX_OF[curDetail]&&INDEX_OF[curDetail].noHistory
+      ?"该指数暂无日K历史数据（腾讯接口仅返回当日），无法生成支撑/阻力/失效位结构参考；上方行情与分时图可正常查看。"
+      :"日K数据不足，暂无法生成结构参考。")+'</div>';return;}
   const row=(label,x)=>x?'<tr><td>'+label+'</td><td>'+fmt(x.price)+'</td><td class="'+cls(x.dist)+'">'+pctFmt(x.dist)+'</td><td>'+x.strength+'</td><td style="text-align:left">'+x.basis+'</td></tr>':"";
   $("structure").innerHTML=
     '<div class="sec">支撑 / 阻力 / 失效位（自动生成）</div>'+
@@ -357,6 +384,11 @@ async function drawChart(){
   cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+"px";ctx.scale(dpr,dpr);
   ctx.clearRect(0,0,W,H);ctx.fillStyle="#9aa3b2";ctx.font="13px sans-serif";
   if(curK==="minute"){
+    if(INDEX_OF[curDetail]&&INDEX_OF[curDetail].noMinute){
+      ctx.fillText("该指数暂无分时数据（腾讯接口未提供），请看日K/周K",14,30);
+      $("ohlc").textContent="美股指数暂无分时数据";
+      return;
+    }
     try{
       if(!minuteData.has(curDetail))minuteData.set(curDetail,await loadMinute(curDetail));
       drawMinute(ctx,W,H,minuteData.get(curDetail));
@@ -369,6 +401,11 @@ async function drawChart(){
     try{bars=await loadBars(curDetail,curK,320);
       (curK==="day"?dailyBars:weekBars).set(curDetail,bars);
     }catch(e){ctx.fillText("K线加载失败，点刷新重试",14,30);return;}
+  }
+  if(!bars||bars.length<2){
+    ctx.fillText("该指数暂无"+(curK==="day"?"日K":"周K")+"历史数据（腾讯接口仅返回当日），请看分时图",14,30);
+    $("ohlc").textContent="暂无K线历史数据，仅显示行情与分时";
+    return;
   }
   drawCandles(ctx,W,H,bars.slice(-120));
 }
@@ -438,16 +475,23 @@ function drawMinute(ctx,W,H,data){
   ctx.strokeStyle="#9aa3b2";ctx.setLineDash([4,4]);ctx.beginPath();
   ctx.moveTo(padL,y(prev));ctx.lineTo(padL+plotW,y(prev));ctx.stroke();ctx.setLineDash([]);
   ctx.fillStyle="#9aa3b2";ctx.fillText("昨收 "+fmt(prev),padL+4,y(prev)-4);
-  // 均价线（累计成交额/累计成交量，量单位为手）
-  ctx.strokeStyle="#f5d90a";ctx.beginPath();
-  data.forEach((d,i)=>{const avg=d.vol>0?d.amount/(d.vol*100):d.price;
-    i===0?ctx.moveTo(x(i),y(avg)):ctx.lineTo(x(i),y(avg));});
-  ctx.stroke();
+  // 均价线（累计成交额/累计成交量）；港股量额单位口径不同，算出的均价明显偏离价格区间时不画，避免误导
+  const lastD=data[data.length-1];
+  const lastAvg=lastD.vol>0?lastD.amount/(lastD.vol*100):NaN;
+  if(isFinite(lastAvg)&&lastAvg>min*0.8&&lastAvg<max*1.25){
+    ctx.strokeStyle="#f5d90a";ctx.beginPath();
+    data.forEach((d,i)=>{const avg=d.vol>0?d.amount/(d.vol*100):d.price;
+      i===0?ctx.moveTo(x(i),y(avg)):ctx.lineTo(x(i),y(avg));});
+    ctx.stroke();
+  }
   ctx.strokeStyle="#4c8dff";ctx.lineWidth=1.6;ctx.beginPath();
   data.forEach((d,i)=>i===0?ctx.moveTo(x(i),y(d.price)):ctx.lineTo(x(i),y(d.price)));
   ctx.stroke();ctx.lineWidth=1;
   ctx.fillStyle="#9aa3b2";
-  ctx.fillText("09:30",padL,H-6);ctx.fillText("11:30/13:00",padL+plotW/2-26,H-6);ctx.fillText("15:00",padL+plotW-32,H-6);
+  const tFmt=t=>t&&t.length>=4?t.slice(0,2)+":"+t.slice(2,4):"";
+  ctx.fillText(tFmt(data[0].t),padL,H-6);
+  ctx.fillText(tFmt(data[Math.floor(data.length/2)].t),padL+plotW/2-14,H-6);
+  ctx.fillText(tFmt(lastD.t),padL+plotW-32,H-6);
   const last=data[data.length-1];
   $("ohlc").textContent="分时（腾讯接口）最新 "+last.t.slice(0,2)+":"+last.t.slice(2)+" · "+fmt(last.price)+" · 黄线为均价";
 }
